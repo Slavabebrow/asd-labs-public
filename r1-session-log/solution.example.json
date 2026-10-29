@@ -1,6 +1,6 @@
 {
-  "author": "Semin V V",
+  "author": "Semin Vyacheslav Vladimirovich",
   "language": "C++17",
-  "build": "g++ -O2 -std=c++17 -o solution main.cpp",
-  "run": "./solution"
+  "build": "g++ -O3 ../my-stack/app/main.cpp ../my-stack/handler/error_parser.cpp ../my-stack/handler/output_parser.cpp ../my-stack/structure/hach_structure.cpp -o solution.exe",
+  "run": "solution.exe"
 }

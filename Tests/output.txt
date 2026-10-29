@@ -1,0 +1,8 @@
+ERROR 1 bad_event
+ERROR 5 bad_event
+ERROR 2 session_not_closed
+ERROR 3 session_not_closed
+ERROR 4 session_not_closed
+SESSIONS 0
+PEAK 3 4
+MEAN_DURATION 0.00
