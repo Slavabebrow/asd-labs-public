@@ -1,33 +1,22 @@
-#pragma once 
-#include <iostream>
+#pragma once
 #include <string>
-#include <fstream>
-#include <sstream>
-#include <algorithm>
-#include <cctype>
-using namespace std;
+#include "h_error.hpp"
 
-struct IO_Name{
-    int arg;
-    string name;
-
-
+struct IO_Name {
+    int arg; // 1 - login;  0 - logout; -1 - bad
+    std::string name;
+    unsigned long long time;
 };
 
-class OutPutFile{
-    private:
+class OutPutFile {
+private:
     size_t line_count = 0;
 
-    public:
-    OutPutFile();
-    ~OutPutFile();
+public:
+    OutPutFile() {}
+    ~OutPutFile() {}
 
-    IO_Name inputArg(const string& line);
-    void increaseLineCount(){
-        line_count ++;
-    }
-    size_t  getLineCount(){
-        return line_count;
-    }
-
+    IO_Name inputArg(const std::string& line, ErrorLog& logger);
+    void increaseLineCount() { line_count++; }
+    size_t getLineCount() const { return line_count; }
 };

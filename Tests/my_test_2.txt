@@ -1,0 +1,7 @@
+login albert 4
+login Artem 10 2
+fdsjvnfkj Vera 23
+Login 0-0 24
+logout albert 26
+login Err 28
+logout Err 28

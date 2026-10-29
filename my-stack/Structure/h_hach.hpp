@@ -1,21 +1,26 @@
+#pragma once
+#include <string>
+#include <unordered_map>
+#include "stack_structure.hpp" 
+#include "../handler/h_error.hpp"
+
 class MyFindList {
-    private:
-    UserData *head;
-    UserData *leg;
-    size_t session = 0;
+private:
+    UserData* head;
+    UserData* leg;
+    size_t completed_sessions = 0;
+    unsigned long long total_duration = 0;
+    std::unordered_multimap<std::string, UserData*> hachMap;
 
-    unordered_multimap<string, UserData*> hachMap;
-// line не нужен + добавить время  + метод незавершенных сессий
-    public:
-    MyFindList() : head(nullptr), leg(nullptr) {}
-    UserData* findUser(string name);
-    void addUser(string name, int line );
-    void deleteUser(string name);
-    void sessionInc(){
-        session ++;
-    }
-    size_t sessionPut(){
-        return session;
-    }
+public:
+    MyFindList();
+    ~MyFindList();
 
-}
+    UserData* findUser(const std::string& name);
+    void addUser(const std::string& name, size_t line, unsigned long long time);
+    bool deleteUser(const std::string& name, size_t line, unsigned long long time, ErrorLog& logger);
+    void remainingSession(ErrorLog& logger);
+
+    size_t getSessions() const { return completed_sessions; }
+    unsigned long long getTotalDuration() const { return total_duration; }
+};
