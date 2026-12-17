@@ -5,9 +5,10 @@
 #include <vector>
 #include <algorithm>
 #include <iomanip>
+#include <iterator>
 #include "hash_table.hpp"
 #include "parser.hpp"
-#include "knn.hpp"
+#include "kpp.hpp"
 
 namespace {
 
@@ -26,7 +27,7 @@ int main(int argc, char* argv[]) {
     std::cin.tie(nullptr);
 
     if (argc < 5) {
-        std::cerr << "Usage: " << argv << " --method <sort|heap|select> <input> <output> [--bench [repeats]] [--metric jaccard] [--eval]\n";
+        std::cerr << "Usage: " << argv[0] << " --method <sort|heap|select> <input> <output> [--bench [repeats]] [--metric jaccard] [--eval]\n";
         return 1;
     }
 
@@ -50,7 +51,7 @@ int main(int argc, char* argv[]) {
             if (i + 1 < argc && is_digits(argv[i + 1])) {
                 bench_repeats = std::max(1, std::stoi(argv[++i]));
             } else {
-                bench_repeats = 7; // По умолчанию 7 повторов по протоколу курса
+                bench_repeats = 7; 
             }
         } else if (arg == "--eval") {
             eval = true;
@@ -64,12 +65,34 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    // 1. Замер этапа построения словаря и чтения файла
-    auto t_parse_start = std::chrono::high_resolution_clock::now();
+    using Clock = std::chrono::steady_clock;
+
+    // 1. Сначала целиком загружаем файл в оперативную память (без замера I/O диска)
+    std::ifstream in(input_path, std::ios::binary);
+    if (!in.is_open()) {
+        std::ofstream out(output_path, std::ios::binary);
+        if (out.is_open()) {
+            out << "ERROR 1 bad_header\n";
+        }
+        return 0;
+    }
+    std::string file_content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+
+    // 2. Прогрев (warm-up) перед бенчмарком, чтобы страницы памяти легли в кеш CPU
+    if (bench_repeats > 0) {
+        HashTable warmup_dict(hash_djb2, 4096, 0.85);
+        uint32_t warmup_id = 0;
+        volatile size_t sink = parse_input_string(file_content, warmup_dict, warmup_id).train.size();
+        (void)sink;
+    }
+
+    // 3. Чистый замер разбора текста и заполнения хеш-таблицы уже из RAM
+    auto t_parse_start = Clock::now();
     HashTable dict(hash_djb2, 4096, 0.85);
     uint32_t next_train_id = 0;
-    Dataset ds = parse_input_file(input_path, dict, next_train_id);
-    auto t_parse_end = std::chrono::high_resolution_clock::now();
+    Dataset ds = parse_input_string(file_content, dict, next_train_id);
+    auto t_parse_end = Clock::now();
     double parse_ms = std::chrono::duration<double, std::milli>(t_parse_end - t_parse_start).count();
 
     std::ofstream out(output_path, std::ios::binary);
@@ -84,7 +107,6 @@ int main(int argc, char* argv[]) {
         out << "ERROR " << err.line_num << " " << err.code << "\n";
     }
 
-    // Заранее кодируем все запросы, чтобы чисто замерить расстояния и выбор
     std::vector<std::vector<uint32_t>> encoded_queries(ds.queries.size());
     for (size_t q_idx = 0; q_idx < ds.queries.size(); ++q_idx) {
         if (!ds.train.empty()) {
@@ -92,7 +114,6 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    // 2. Основной прогон + запись результата в выходной файл
     std::vector<Candidate> candidates;
     double first_dist_ms = 0.0;
     double first_select_ms = 0.0;
@@ -103,14 +124,14 @@ int main(int argc, char* argv[]) {
             continue;
         }
 
-        auto td0 = std::chrono::high_resolution_clock::now();
+        auto td0 = Clock::now();
         compute_candidates(encoded_queries[q_idx], ds.train, metric, candidates);
-        auto td1 = std::chrono::high_resolution_clock::now();
+        auto td1 = Clock::now();
         first_dist_ms += std::chrono::duration<double, std::milli>(td1 - td0).count();
 
-        auto ts0 = std::chrono::high_resolution_clock::now();
+        auto ts0 = Clock::now();
         std::vector<Candidate> neighbors = select_top_k(candidates, ds.k, method);
-        auto ts1 = std::chrono::high_resolution_clock::now();
+        auto ts1 = Clock::now();
         first_select_ms += std::chrono::duration<double, std::milli>(ts1 - ts0).count();
 
         std::string predicted = vote_label(neighbors, ds.train);
@@ -121,22 +142,20 @@ int main(int argc, char* argv[]) {
         out << "\n";
     }
 
-    // 3. Многократный замер по команде --bench <repeats>
     if (bench_repeats > 0 && !ds.train.empty() && !ds.queries.empty()) {
         std::vector<double> run_select_times;
         run_select_times.reserve(bench_repeats);
         run_select_times.push_back(first_select_ms);
 
-        // Повторяем (bench_repeats - 1) раз на свежих копиях кандидатов
         for (int rep = 1; rep < bench_repeats; ++rep) {
             double rep_select_ms = 0.0;
             for (size_t q_idx = 0; q_idx < ds.queries.size(); ++q_idx) {
                 compute_candidates(encoded_queries[q_idx], ds.train, metric, candidates);
 
-                auto ts0 = std::chrono::high_resolution_clock::now();
+                auto ts0 = Clock::now();
                 volatile size_t sink = select_top_k(candidates, ds.k, method).size();
                 (void)sink;
-                auto ts1 = std::chrono::high_resolution_clock::now();
+                auto ts1 = Clock::now();
 
                 rep_select_ms += std::chrono::duration<double, std::milli>(ts1 - ts0).count();
             }
@@ -164,18 +183,17 @@ int main(int argc, char* argv[]) {
                   << " | max = " << max_t << " ms"
                   << " | spread = " << (max_t - min_t) << " ms\n";
         std::cerr << "Select time (1 query avg): " << (med_t / ds.queries.size()) << " ms\n";
-        std::cerr << "\n--- Доли времени (1 прогон) ---\n";
-        std::cerr << "1. Словарь + чтение:  " << parse_ms << " ms (" << (100.0 * parse_ms / total_pipeline) << "%)\n";
-        std::cerr << "2. Подсчёт расстояний:" << first_dist_ms << " ms (" << (100.0 * first_dist_ms / total_pipeline) << "%)\n";
-        std::cerr << "3. Выбор k ближайших: " << med_t << " ms (" << (100.0 * med_t / total_pipeline) << "%)\n";
-        std::cerr << "\n--- Статистика хеш-таблицы (djb2 + цепочки) ---\n";
-        std::cerr << "Размер словаря (уникальных слов): " << st.vocab_size << "\n";
-        std::cerr << "Итоговое число корзин (m):        " << st.buckets << "\n";
-        std::cerr << "Коэффициент заполнения (alpha):   " << st.load_factor << "\n";
-        std::cerr << "Средняя длина цепочки (по всем):  " << st.avg_chain_all << "\n";
-        std::cerr << "Средняя длина цепочки (непустые): " << st.avg_chain_nonempty << "\n";
-        std::cerr << "Максимальная длина цепочки:       " << st.max_chain_len << "\n";
-        std::cerr << "Число рехеширований:              " << st.rehash_count << "\n";
+        std::cerr << "\n--- progon ---\n";
+        std::cerr << "1. slovar + parse: " << parse_ms << " ms (" << (100.0 * parse_ms / total_pipeline) << "%)\n";
+        std::cerr << "2. length:         " << first_dist_ms << " ms (" << (100.0 * first_dist_ms / total_pipeline) << "%)\n";
+        std::cerr << "3. k blish:        " << med_t << " ms (" << (100.0 * med_t / total_pipeline) << "%)\n";
+        std::cerr << "\n--- my hash (djb2 + chains) ---\n";
+        std::cerr << "size: " << st.vocab_size << "\n";
+        std::cerr << "korzin:        " << st.buckets << "\n";
+        std::cerr << "zapoln:   " << st.load_factor << "\n";
+        std::cerr << "sr leight chains (zapoln): " << st.avg_chain_nonempty << "\n";
+        std::cerr << "max leight chains (zapoln):       " << st.max_chain_len << "\n";
+        std::cerr << "rehash:              " << st.rehash_count << "\n";
         std::cerr << "===============================================================\n\n";
     }
 

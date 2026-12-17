@@ -32,8 +32,8 @@ public:
         size_t vocab_size;
         size_t buckets;
         double load_factor;
-        double avg_chain_all;      // Средняя по всем корзинам (= load_factor)
-        double avg_chain_nonempty; // Средняя по непустым корзинам
+        double avg_chain_all;      // трудозатротность (= load_factor)
+        double avg_chain_nonempty; // заполняемость
         size_t max_chain_len;
         size_t rehash_count;
     };

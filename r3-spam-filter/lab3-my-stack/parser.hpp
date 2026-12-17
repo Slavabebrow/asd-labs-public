@@ -32,3 +32,6 @@ std::vector<uint32_t> tokenize_and_encode(
 );
 
 Dataset parse_input_file(const std::string& filepath, HashTable& dict, uint32_t& next_train_id);
+
+Dataset parse_input_string(const std::string& content, HashTable& dict, uint32_t& next_train_id);
+Dataset parse_input_file(const std::string& filepath, HashTable& dict, uint32_t& next_train_id);

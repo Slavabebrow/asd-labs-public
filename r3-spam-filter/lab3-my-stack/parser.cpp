@@ -1,6 +1,8 @@
 #include "parser.hpp"
 #include <fstream>
+#include <sstream>
 #include <algorithm>
+#include <iterator>
 
 namespace {
 
@@ -17,8 +19,8 @@ std::string trim_ws(const std::string& s) {
 }
 
 bool parse_k_line(const std::string& line, uint32_t& out_k) {
-    if (line.size() < 3 || line != 'K') return false;
-    if (line != ' ' && line != '\t') return false;
+    if (line.size() < 3 || line[0] != 'K') return false;
+    if (line[1] != ' ' && line[1] != '\t') return false;
     size_t i = 1;
     while (i < line.size() && (line[i] == ' ' || line[i] == '\t')) ++i;
     if (i == line.size()) return false;
@@ -130,14 +132,9 @@ std::vector<uint32_t> tokenize_and_encode(
     return ids;
 }
 
-Dataset parse_input_file(const std::string& filepath, HashTable& dict, uint32_t& next_train_id) {
+Dataset parse_input_string(const std::string& content, HashTable& dict, uint32_t& next_train_id) {
     Dataset ds;
-    std::ifstream in(filepath, std::ios::binary);
-    if (!in.is_open()) {
-        ds.fatal_header_error = true;
-        ds.header_error = {1, "bad_header"};
-        return ds;
-    }
+    std::istringstream in(content);
 
     enum class State { EXPECT_K, EXPECT_TRAIN, IN_TRAIN, IN_QUERY };
     State state = State::EXPECT_K;
@@ -198,4 +195,16 @@ Dataset parse_input_file(const std::string& filepath, HashTable& dict, uint32_t&
         ds.header_error = {line_num + 1, "bad_header"};
     }
     return ds;
+}
+
+Dataset parse_input_file(const std::string& filepath, HashTable& dict, uint32_t& next_train_id) {
+    std::ifstream in(filepath, std::ios::binary);
+    if (!in.is_open()) {
+        Dataset ds;
+        ds.fatal_header_error = true;
+        ds.header_error = {1, "bad_header"};
+        return ds;
+    }
+    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return parse_input_string(content, dict, next_train_id);
 }

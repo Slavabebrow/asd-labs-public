@@ -46,7 +46,7 @@ public:
     void reserve(size_t cap) { data_.reserve(cap); }
     size_t size() const { return data_.size(); }
     bool empty() const { return data_.empty(); }
-    const T& top() const { return data_; }
+    const T& top() const { return data_[0]; }
 
     void push(const T& val) {
         data_.push_back(val);
@@ -54,14 +54,14 @@ public:
     }
 
     void replace_top(const T& val) {
-        data_ = val;
+        data_[0] = val;
         sift_down(0);
     }
 
     T pop() {
-        T res = std::move(data_);
+        T res = std::move(data_[0]);
         if (data_.size() > 1) {
-            data_ = std::move(data_.back());
+            data_[0] = std::move(data_.back());
             data_.pop_back();
             sift_down(0);
         } else {
