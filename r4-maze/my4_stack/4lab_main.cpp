@@ -3,13 +3,70 @@
 #include "parser.hpp"
 #include "solver.hpp"
 #include <algorithm>
-#include <chrono>
+#include <cstdint>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <numeric>
 #include <string>
 #include <vector>
+
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <ctime>
+#endif
+
+#if defined(_MSC_VER)
+#include <intrin.h>
+uint64_t read_cpu_ticks() {
+    unsigned int aux;
+    return __rdtscp(&aux);
+}
+#elif defined(__x86_64__) || defined(_M_X64) || defined(__i386) || defined(_M_IX86)
+#include <x86intrin.h>
+uint64_t read_cpu_ticks() {
+    unsigned int aux;
+    return __rdtscp(&aux);
+}
+#elif defined(__aarch64__)
+uint64_t read_cpu_ticks() {
+    uint64_t val;
+    asm volatile("mrs %0, cntvct_el0" : "=r"(val));
+    return val;
+}
+#else
+#error "Unsupported CPU architecture for hardware tick counter"
+#endif
+
+namespace {
+
+double get_ticks_per_ns() {
+#if defined(_WIN32)
+    LARGE_INTEGER freq, q1, q2;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&q1);
+    uint64_t t1 = read_cpu_ticks();
+    Sleep(20);
+    QueryPerformanceCounter(&q2);
+    uint64_t t2 = read_cpu_ticks();
+
+    double elapsed_ns = static_cast<double>(q2.QuadPart - q1.QuadPart) * 1e9 /
+                        static_cast<double>(freq.QuadPart);
+    return static_cast<double>(t2 - t1) / elapsed_ns;
+#else
+    struct timespec ts1, ts2, req = {0, 20000000L}; // 20 мс
+    clock_gettime(CLOCK_MONOTONIC, &ts1);
+    uint64_t t1 = read_cpu_ticks();
+    nanosleep(&req, nullptr);
+    clock_gettime(CLOCK_MONOTONIC, &ts2);
+    uint64_t t2 = read_cpu_ticks();
+
+    double elapsed_ns = (ts2.tv_sec - ts1.tv_sec) * 1e9 +
+                        (ts2.tv_nsec - ts1.tv_nsec);
+    return static_cast<double>(t2 - t1) / elapsed_ns;
+#endif
+}
 
 struct BenchStats {
     std::vector<double> raw_samples;
@@ -28,7 +85,7 @@ BenchStats compute_stats(const std::vector<double>& samples) {
 
     st.min_val = sorted.front();
     st.max_val = sorted.back();
-    st.median = sorted[sorted.size() / 2]; // для 5 элементов это индекс 2 (3-й по счёту)
+    st.median = sorted[sorted.size() / 2];
 
     double sum = std::accumulate(samples.begin(), samples.end(), 0.0);
     st.mean = sum / samples.size();
@@ -48,6 +105,8 @@ void print_stats(const std::string& name, const BenchStats& st) {
     std::cout << "  median: " << st.median << " ns (" << (st.median / 1000.0) << " us)\n";
     std::cout << "  mean:   " << st.mean << " ns (" << (st.mean / 1000.0) << " us)\n";
 }
+
+} // namespace
 
 int main(int argc, char* argv[]) {
     if (argc < 3) {
@@ -82,39 +141,48 @@ int main(int argc, char* argv[]) {
     SearchResult bfs_res;
 
     if (bench_mode) {
-        const int RUNS = 5;
-        // Адаптируем число повторов внутри замера: для маленьких полей больше, для огромных меньше
+        constexpr int WARMUP = 5;
+        constexpr int RUNS = 5;
         size_t cells = maze.grid.size() * maze.grid[0].size();
         const int ITERS = (cells <= 10000) ? 1000 : ((cells <= 100000) ? 100 : 10);
+
+        const double ticks_per_ns = get_ticks_per_ns();
+        volatile int sink = 0;
+
+        // 5 холостых прогревочных прогонов
+        for (int w = 0; w < WARMUP; ++w) {
+            dfs_res = run_dfs(maze);
+            sink += dfs_res.visited_count;
+            bfs_res = run_bfs(maze);
+            sink += bfs_res.visited_count;
+        }
 
         std::vector<double> dfs_times;
         std::vector<double> bfs_times;
         dfs_times.reserve(RUNS);
         bfs_times.reserve(RUNS);
 
-        volatile int sink = 0; // защита от вырезания цикла оптимизатором -O2
-
-        // 5 замеров DFS
+        // 5 зачётных серий DFS
         for (int i = 0; i < RUNS; ++i) {
-            auto t1 = std::chrono::high_resolution_clock::now();
+            uint64_t t1 = read_cpu_ticks();
             for (int k = 0; k < ITERS; ++k) {
                 dfs_res = run_dfs(maze);
                 sink += dfs_res.visited_count;
             }
-            auto t2 = std::chrono::high_resolution_clock::now();
-            double ns = std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count() / static_cast<double>(ITERS);
+            uint64_t t2 = read_cpu_ticks();
+            double ns = (static_cast<double>(t2 - t1) / static_cast<double>(ITERS)) / ticks_per_ns;
             dfs_times.push_back(ns);
         }
 
-        // 5 замеров BFS
+        // 5 зачётных серий BFS
         for (int i = 0; i < RUNS; ++i) {
-            auto t1 = std::chrono::high_resolution_clock::now();
+            uint64_t t1 = read_cpu_ticks();
             for (int k = 0; k < ITERS; ++k) {
                 bfs_res = run_bfs(maze);
                 sink += bfs_res.visited_count;
             }
-            auto t2 = std::chrono::high_resolution_clock::now();
-            double ns = std::chrono::duration_cast<std::chrono::nanoseconds>(t2 - t1).count() / static_cast<double>(ITERS);
+            uint64_t t2 = read_cpu_ticks();
+            double ns = (static_cast<double>(t2 - t1) / static_cast<double>(ITERS)) / ticks_per_ns;
             bfs_times.push_back(ns);
         }
         (void)sink;
