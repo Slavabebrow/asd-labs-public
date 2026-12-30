@@ -1,0 +1,6 @@
+LOGIN alice 10
+LOGIN bob 15
+LOGIN alice 20
+LOGOUT alice 35
+LOGOUT bob 40
+LOGIN charlie 50
