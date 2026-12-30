@@ -5,15 +5,70 @@
 #include <memory>
 #include <cstdint>
 #include <limits>
-#include <chrono>
 #include <algorithm>
+#include <numeric>
 #include <iomanip>
 #include "dict.hpp"
 #include "hash_table.hpp"
 #include "bst.hpp"
 #include "avl.hpp"
 
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <ctime>
+#endif
+
+#if defined(_MSC_VER)
+#include <intrin.h>
+uint64_t read_cpu_ticks() {
+    unsigned int aux;
+    return __rdtscp(&aux);
+}
+#elif defined(__x86_64__) || defined(_M_X64) || defined(__i386) || defined(_M_IX86)
+#include <x86intrin.h>
+uint64_t read_cpu_ticks() {
+    unsigned int aux;
+    return __rdtscp(&aux);
+}
+#elif defined(__aarch64__)
+uint64_t read_cpu_ticks() {
+    uint64_t val;
+    asm volatile("mrs %0, cntvct_el0" : "=r"(val));
+    return val;
+}
+#else
+#error "Unsupported CPU architecture for hardware tick counter"
+#endif
+
 namespace {
+
+double get_ticks_per_ms() {
+#if defined(_WIN32)
+    LARGE_INTEGER freq, q1, q2;
+    QueryPerformanceFrequency(&freq);
+    QueryPerformanceCounter(&q1);
+    uint64_t t1 = read_cpu_ticks();
+    Sleep(20);
+    QueryPerformanceCounter(&q2);
+    uint64_t t2 = read_cpu_ticks();
+
+    double elapsed_ms = static_cast<double>(q2.QuadPart - q1.QuadPart) * 1000.0 /
+                        static_cast<double>(freq.QuadPart);
+    return static_cast<double>(t2 - t1) / elapsed_ms;
+#else
+    struct timespec ts1, ts2, req = {0, 20000000L}; // 20 мс
+    clock_gettime(CLOCK_MONOTONIC, &ts1);
+    uint64_t t1 = read_cpu_ticks();
+    nanosleep(&req, nullptr);
+    clock_gettime(CLOCK_MONOTONIC, &ts2);
+    uint64_t t2 = read_cpu_ticks();
+
+    double elapsed_ms = (ts2.tv_sec - ts1.tv_sec) * 1000.0 +
+                        (ts2.tv_nsec - ts1.tv_nsec) / 1e6;
+    return static_cast<double>(t2 - t1) / elapsed_ms;
+#endif
+}
 
 bool is_ws(char c) {
     return c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f';
@@ -97,6 +152,7 @@ struct ParsedCmd {
 };
 
 } // namespace
+
 int main(int argc, char* argv[]) {
     std::ios::sync_with_stdio(false);
     std::cin.tie(nullptr);
@@ -137,7 +193,6 @@ int main(int argc, char* argv[]) {
     std::ifstream in(input_path, std::ios::binary);
     if (!in.is_open()) return 1;
 
-
     std::vector<ParsedCmd> commands;
     std::string line;
     while (std::getline(in, line)) {
@@ -166,55 +221,7 @@ int main(int argc, char* argv[]) {
     }
     in.close();
 
-
-    using Clock = std::chrono::steady_clock;
-    auto run_once = [&]() -> double {
-        auto d = create_dict(impl);
-        volatile size_t sink = 0; 
-
-        auto t0 = Clock::now();
-        for (const auto& c : commands) {
-            switch (c.type) {
-                case ParsedCmd::INSERT:
-                    sink += static_cast<size_t>(d->insert(c.key, c.val));
-                    break;
-                case ParsedCmd::FIND: {
-                    int64_t v = 0;
-                    if (d->find(c.key, v)) sink += static_cast<size_t>(v);
-                    break;
-                }
-                case ParsedCmd::ERASE:
-                    if (d->erase(c.key)) ++sink;
-                    break;
-                case ParsedCmd::SIZE:
-                    sink += d->size();
-                    break;
-                case ParsedCmd::DUMP:
-                    d->in_order([&sink](const std::string&, int64_t v) {
-                        sink += static_cast<size_t>(v);
-                    });
-                    break;
-                case ParsedCmd::INVALID:
-                    break;
-            }
-        }
-        auto t1 = Clock::now();
-        (void)sink;
-        return std::chrono::duration<double, std::milli>(t1 - t0).count();
-    };
-
-   
-    if (bench_repeats > 0 && !commands.empty()) {
-        run_once();
-    }
-
-    
-
-
-
-
-
-
+    // Основной рабочий прогон с записью ответов в выходной файл
     std::ofstream out(output_path, std::ios::binary);
     if (!out.is_open()) return 1;
 
@@ -250,15 +257,60 @@ int main(int argc, char* argv[]) {
     }
     out.close();
 
-
+    // Чистый замер операций над словарём через аппаратный счётчик тактов __rdtscp
     if (bench_repeats > 0 && !commands.empty()) {
+        const double ticks_per_ms = get_ticks_per_ms();
+        volatile size_t sink = 0;
+
+        auto run_once = [&]() -> double {
+            auto d = create_dict(impl);
+
+            uint64_t t0 = read_cpu_ticks();
+            for (const auto& c : commands) {
+                switch (c.type) {
+                    case ParsedCmd::INSERT:
+                        sink += static_cast<size_t>(d->insert(c.key, c.val));
+                        break;
+                    case ParsedCmd::FIND: {
+                        int64_t v = 0;
+                        if (d->find(c.key, v)) sink += static_cast<size_t>(v);
+                        break;
+                    }
+                    case ParsedCmd::ERASE:
+                        if (d->erase(c.key)) ++sink;
+                        break;
+                    case ParsedCmd::SIZE:
+                        sink += d->size();
+                        break;
+                    case ParsedCmd::DUMP:
+                        d->in_order([&sink](const std::string&, int64_t v) {
+                            sink += static_cast<size_t>(v);
+                        });
+                        break;
+                    case ParsedCmd::INVALID:
+                        break;
+                }
+            }
+            uint64_t t1 = read_cpu_ticks();
+            return static_cast<double>(t1 - t0) / ticks_per_ms;
+        };
+
+        // 5 холостых прогревочных прогонов перед замерами
+        for (int w = 0; w < 5; ++w) {
+            run_once();
+        }
+
         std::vector<double> times;
         times.reserve(bench_repeats);
         for (int r = 0; r < bench_repeats; ++r) {
             times.push_back(run_once());
         }
+        (void)sink;
 
-        std::sort(times.begin(), times.end());
+        double sum_t = std::accumulate(times.begin(), times.end(), 0.0);
+        double mean_t = sum_t / times.size();
+
+               std::sort(times.begin(), times.end());
         double min_t = times.front();
         double max_t = times.back();
         double med_t = (bench_repeats % 2 == 1)
@@ -266,9 +318,10 @@ int main(int argc, char* argv[]) {
             : 0.5 * (times[bench_repeats / 2 - 1] + times[bench_repeats / 2]);
 
         std::cerr << std::fixed << std::setprecision(4);
-        std::cerr << "\n== BENCHMARKS (" << impl << ", repeats =" << bench_repeats << ")   ==\n";
+        std::cerr << "\n== BENCHMARKS (" << impl << ", repeats = " << bench_repeats << ") ==\n";
         std::cerr << "Commands: " << commands.size() << "\n";
         std::cerr << "Median:   " << med_t << " ms\n";
+        std::cerr << "Mean:     " << mean_t << " ms\n";
         std::cerr << "Min:      " << min_t << " ms\n";
         std::cerr << "Max:      " << max_t << " ms\n";
         std::cerr << "Spread:   " << (max_t - min_t) << " ms\n";
